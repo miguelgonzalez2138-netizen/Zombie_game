@@ -107,7 +107,7 @@ function queueSiege(n){
 }
 function spawnWave(n){
   const from=[[0,-110],[-40,-34],[40,-34],[-72,-60],[72,-60]];
-  for(let k=0;k<n;k++){ const f=from[Math.random()*from.length|0]; const i=spawnZ(f[0]+rand(-6,6),f[1]+rand(-6,6),2,0,0); if(i<0) break; ztx[i]=rand(-10,10); ztz[i]=-16; zwt[i]=0; }
+  for(let k=0;k<n;k++){ const f=from[Math.random()*from.length|0]; const i=spawnZ(f[0]+rand(-6,6),f[1]+rand(-6,6),2,0,0); if(i<0) break; ztx[i]=rand(-10,10); ztz[i]=BZ+4; zwt[i]=0; }
   radio(['They\'re coming up Wolcott!','Here comes the next wave.','More of them. A lot more.'][Math.random()*3|0]);
 }
 function nightStart(){
