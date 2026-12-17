@@ -584,7 +584,113 @@ function chaseField(k){
   if((F.key!==key&&time-F.t>0.4)||time-F.t>2.5){ buildField(F,[[s.L,Math.floor(s.x),Math.floor(s.z)]],MODE.ZOMBIE,1600); F.key=key; F.t=time; }
   return F;
 }
+// Listen for moving groups beyond the player. No map markers, no new noise targets.
+let streetListen=0, dispatchNight=-1;
+const dispatchLines=[
+  'DISPATCH // Pink Line service suspended. Leave the platforms. Repeat, leave the platforms.',
+  'DISPATCH // All units south of Roosevelt, switch to simplex. We just lost the repeater.',
+  'DISPATCH // County is diverting ambulances. Keep the Damen bridge clear.',
+  'DISPATCH // Engine 23, confirm you made it out of Pilsen. Engine 23, come back.'
+];
+function listenToStreet(dt,p){
+  if(G.phase!=='night') return;
+  if(G.nightT>26&&dispatchNight!==G.night){
+    dispatchNight=G.night;
+    radio(dispatchLines[(G.night-1)%dispatchLines.length]);
+  }
+  streetListen-=dt;
+  if(streetListen>0) return;
+  streetListen=1;
+  // Aggregate each side separately so opposing groups don't sound centered.
+  const bands=[[0,0,0],[0,0,0]];
+  eachNear(p.x,p.z,58,j=>{
+    if(!zst[j]||zst[j]===5||zl[j]!==0||zdown[j]>0||zvx[j]**2+zvz[j]**2<0.16) return;
+    const dx=zx[j]-p.x,dz=zz[j]-p.z,d2=dx*dx+dz*dz;
+    if(d2<144||d2>58*58) return;
+    const b=bands[dx>0?1:0];
+    b[0]++; b[1]+=zx[j]; b[2]+=zz[j];
+  });
+  const [count,sx,sz]=bands[0][0]>bands[1][0]?bands[0]:bands[1];
+  if(count<12) return;
+  const x=sx/count,z=sz/count,S=sndAt(x,z,0,80);
+  streetListen=rand(4,7);
+  caption('many feet shuffling',x,z);
+  if(!AC) return;
+  const out=outAt(S,Math.min(1,count/42));
+  for(let i=0;i<14;i++){
+    const t=AC.currentTime+i*0.14+rand(0,0.11),gain=AC.createGain();
+    gain.connect(out);
+    env(gain,t,0.04,rand(0.16,0.39),0.28);
+    nz(t,0.34,'bandpass',rand(170,530),0.8,gain);
+  }
+}
+
+// Only the front rank deals damage. Packed ranks behind it add bounded pressure.
+function rankLoad(i,x,z,side){
+  let behind=0;
+  eachNear(x,z,2.4,j=>{
+    if(j===i||zl[j]!==0||zdown[j]>0||ztr[j]||!(zst[j]===2||zst[j]===3)) return;
+    const depth=(zz[j]-z)*side;
+    if(depth>0.25&&depth<2.35&&Math.abs(zx[j]-x)<1.05) behind++;
+  });
+  return Math.min(behind,6)/6;
+}
+
+// Aim through a nearby opening, spreading the stream across its width.
+// Keep the original destination, so repairs or a change of target take effect immediately.
+function breachLane(i,x,z){
+  let best=null, distance=7;
+  for(const g of segs){
+    if(g.alive) continue;
+    const d=Math.abs(x-clamp(x,g.x0,g.x1));
+    if(d<distance){ best=g; distance=d; }
+  }
+  if(!best) return null;
+  const lane=best.x0+0.6+((i*37)%101)/100*(best.x1-best.x0-1.2);
+  return {x:lane,z:x<best.x0+0.35||x>best.x1-0.35?BZ-1.25:BZ+2};
+}
+
+let lineSoundT=0, lineRadioT=0;
+function lineSound(g,broken){
+  const x=(g.x0+g.x1)/2, S=sndAt(x,BZ,0,broken?65:43);
+  if(S.vol<0.04) return;
+  caption(broken?'barricade collapsing':'wire straining',x,BZ);
+  if(!AC) return;
+  const out=outAt(S,broken?0.95:0.62);
+  // A low impact, then loose wire and rubble. These cues never count as player noise.
+  for(let n=0;n<(broken?8:3);n++){
+    const t=AC.currentTime+n*0.076+rand(0,0.03), gain=AC.createGain();
+    gain.connect(out);
+    env(gain,t,0.004,n?0.27:0.9,n?0.14:0.47);
+    nz(t,n?0.17:0.5,n?'bandpass':'lowpass',n?rand(800,2900):340,n?2:0.8,gain);
+  }
+}
+function pushLine(g,i,x,z,north,dt,mul){
+  const load=rankLoad(i,x,z,north?-1:1);
+  g.hp=Math.max(0,g.hp-2.2*mul*dt*(1+0.65*load));
+  const side=g.x0<-3?'west':g.x1>3?'east':'center';
+  if(!g.hp){
+    setSegAlive(g,false);
+    NIGHT_LOG.lineLost++;
+    lineSound(g,true);
+    bannerShow('LINE BROKEN','They are through on the '+side+' side.',2.4);
+    for(let k=0;k<9;k++) emit(false,rand(g.x0,g.x1),0.45,BZ,rand(-1,1),0.8,rand(-1,1),1.6,0.55,2.3,0x948b78,0.52);
+    return;
+  }
+  if(load>=0.5&&time>=lineSoundT){
+    lineSoundT=time+rand(1.3,2.5);
+    lineSound(g,false);
+  }
+  if(load>=0.5&&g.hp<g.max*0.45&&time>=lineRadioT&&!g.warned){
+    g.warned=true;
+    lineRadioT=time+9;
+    radio('WATCH // '+side.toUpperCase()+' — They’re piling up. This section won’t hold.');
+  }
+}
+
 function updateZombies(dt){
+  const assault=eventNight();
+  for(const g of segs) if(!assault||g.hp>g.max*0.65) g.warned=false;
   rebuildGrid();
   const nightMul=1+(G.night-1)*0.07; ZNM=nightMul;
   for(const s of squad) s.grabbed=0; for(let i=0;i<MAXZ;i++) if(zgrab[i]&&zst[i]&&zst[i]!==5){ const s=squad[zgrab[i]-1]; if(s) s.grabbed++; }
@@ -653,6 +759,11 @@ function updateZombies(dt){
         const f=Math.random()<.35?feedSpot(i):null; if(f){ ztx[i]=f.x+rand(-.7,.7); ztz[i]=f.z+rand(-.7,.7); zfeed[i]=2; zwt[i]=30; }
         if(!walkLine(L,x,z,ztx[i],ztz[i])){ ztx[i]=x+rand(-2,2); ztz[i]=z+rand(-2,2); } }
     }
+    if(assault&&L===0&&z<BZ&&z>BZ-10&&
+       ((cs===2&&zwt[i]===0&&ztz[i]>BZ)||(cs===3&&squad[ztgt[i]].z>BZ))){
+      const gap=breachLane(i,x,z);
+      if(gap){ tx=gap.x; tz=gap.z; }
+    }
     let dx=tx-x, dz=tz-z; const dl=Math.hypot(dx,dz)||1; dx/=dl; dz/=dl;
     zvx[i]=lerp(zvx[i],dx*spd,Math.min(1,dt*3)); zvz[i]=lerp(zvz[i],dz*spd,Math.min(1,dt*3));
     let mvx=zvx[i]*dt, mvz=zvz[i]*dt;
@@ -685,9 +796,8 @@ function updateZombies(dt){
         nz=north?g.z0-0.32:g.z1+0.32;
         if(((north&&tz>BZ)||(!north&&tz<BZ))&&!eventNight()){ boredAtLine(i,dt); }
         else if((north&&tz>BZ)||(!north&&tz<BZ)){
-          g.hp-=2.2*nightMul*dt;
+          pushLine(g,i,nx,nz,north,dt,nightMul);
           if(Math.random()<dt*1.6){ chips(nx,0.7,(g.z0+g.z1)/2+(north?-0.4:0.4),2,0,north?1:-1,g.kind==='sand'?0x6b6146:0x8a8f92); if(Math.random()<.4) emit(false,nx,0.6,BZ,0,0.5,0,1.2,0.4,1.8,0x8a8680,0.35); }
-          if(g.hp<=0){ g.hp=0; setSegAlive(g,false); bannerShow('LINE BROKEN','They are through on the '+(g.x0<-3?'west':g.x1>3?'east':'center')+' side.',2.4); sThud(0.7); }
         }
       }
     }
@@ -1007,7 +1117,7 @@ function stepSim(dt){
     updateProj(dt); updateFires(dt); updateStructs(dt); updateInv(dt); updateComfy(dt);
     updateBlood(dt); updateGibs(dt); updateChips(dt); updateBrass(dt); updateDoors(dt);
     for(const g of segs) updateSegVisual(g);
-    updateBirds(dt,time); updateRats(dt,squad[me]); updatePapers(dt,squad[me]); updateAmbience(dt,squad[me]);
+    updateBirds(dt,time); updateRats(dt,squad[me]); updatePapers(dt,squad[me]); updateAmbience(dt,squad[me]); listenToStreet(dt,squad[me]);
 }
 
 /* ---------- main loop ---------- */
