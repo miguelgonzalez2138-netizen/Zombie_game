@@ -452,6 +452,36 @@ function updatePlayer(s,dt){
   s.status=s.reloadT>0?'RELOAD':s.sprint?'SPRINT':s.hiding?'HIDDEN':s.sneak?'SNEAK':'YOU';
 }
 // nearest zombie this soldier can actually see
+function buddyRange(s,W){
+  return W.melee?6:Math.min(W.pellets?15:W.range*0.9,26+(W.key==='m24'?8:0)+(s.mounted?10:0),G.fogFar*1.05+3);
+}
+function buddySector(s){
+  return s.mounted?{a:s.mounted.ang,w:1.25}:s.order==='watch'&&s.watch!==null?{a:s.watch,w:1.0}:null;
+}
+
+// Show assigned arcs, not guaranteed line of sight. Near threats can interrupt a watch.
+function drawWatchArcs(ctx,toS,scale){
+  ctx.save();
+  ctx.lineWidth=1;
+  for(const s of squad){
+    if(!present(s)||s.i===me||s.L!==squad[me].L||s.resting) continue;
+    const sector=buddySector(s);
+    if(!sector||!Number.isFinite(sector.a)) continue;
+    const [x,y]=toS(s.x,s.z);
+    // World bearings start at +Z and turn toward +X. Canvas starts at +X.
+    const center=Math.PI/2-sector.a, radius=buddyRange(s,WPN[s.wpn])*scale;
+    ctx.fillStyle=ctx.strokeStyle=SQUAD_CSS[s.i%8];
+    ctx.beginPath();
+    ctx.moveTo(x,y);
+    ctx.arc(x,y,radius,center-sector.w,center+sector.w);
+    ctx.closePath();
+    ctx.globalAlpha=0.16;
+    ctx.fill();
+    ctx.globalAlpha=0.76;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 function pickTarget(s,R,sector){
   let bj=-1,bd=R*R; const cand=[];
   for(let j=0;j<MAXZ;j++){ if(!zst[j]||zst[j]===5||!shootable(s.L,j)) continue; const ex=zx[j]-s.x, ez=zz[j]-s.z, d2=ex*ex+ez*ez; if(d2>=bd) continue;
@@ -504,9 +534,9 @@ function updateBuddy(s,dt){
   if(!s.mounted&&!W.melee&&s.mags[s.wpn]<=0&&AMMO[W.ammo]<=0&&s.reloadT<=0){ for(let k=0;k<3;k++){ const kk=s.inv[k]; if(kk&&kk!==s.wpn&&(WPN[kk].melee||s.mags[kk]>0||AMMO[WPN[kk].ammo]>0)){ equip(s,k); break; } } }
   // find a target
   s.aimT=(s.aimT||0)-dt;
-  const range=W.melee?6:Math.min(W.pellets?15:W.range*0.9,26+(W.key==='m24'?8:0)+(s.mounted?10:0),G.fogFar*1.05+3);
+  const range=buddyRange(s,W);
   const had=s.aimJ>=0;
-  if(s.aimT<=0){ s.aimT=0.25; s.aimJ=pickTarget(s,range,s.mounted?{a:s.mounted.ang,w:1.25}:s.order==='watch'&&s.watch!==null?{a:s.watch,w:1.0}:null); }
+  if(s.aimT<=0){ s.aimT=0.25; s.aimJ=pickTarget(s,range,buddySector(s)); }
   let bj=s.aimJ??-1; if(bj>=0&&(!zst[bj]||zst[bj]===5)) bj=-1;
   if(bj>=0&&!had&&time-(s.lastContact||-99)>20){ s.lastContact=time; if(G.phase!=='day') bark(s,'contact'); }
   const td=bj>=0?Math.hypot(zx[bj]-s.x,zz[bj]-s.z):99;
@@ -825,6 +855,7 @@ function drawMinimap(){
   mmx.imageSmoothingEnabled=false; mmx.fillStyle='#111'; mmx.fillRect(0,0,W,H);
   mmx.drawImage(mapBase,p.x-span/2-GX0,p.z-span/2-GZ0,span,span,0,0,W,H);
   const toS=(x,z)=>[(x-p.x)*k+W/2,(z-p.z)*k+H/2];
+  drawWatchArcs(mmx,toS,k);
   // the dead you can actually see
   mmx.fillStyle='#c0503e';
   for(let i=0;i<MAXZ;i++){ if(!zst[i]||zst[i]===5) continue; const dx=zx[i]-p.x, dz=zz[i]-p.z; if(dx*dx+dz*dz>Math.pow(Math.min(40,G.fogFar*0.9),2)) continue;
@@ -843,6 +874,7 @@ function drawBigMap(){
   G.bmS={X0,Z0,sc};
   bmx.imageSmoothingEnabled=false; bmx.drawImage(mapBase,X0-GX0,Z0-GZ0,W,H,0,0,bm.width,bm.height);
   const toS=(x,z)=>[(x-X0)*sc,(z-Z0)*sc];
+  if(!pickScav) drawWatchArcs(bmx,toS,sc);
   bmx.font=`${Math.max(10,sc*3.2)|0}px "IBM Plex Mono", monospace`; bmx.textAlign='center'; bmx.fillStyle='rgba(220,214,182,.75)';
   for(const s of ST_NS){ const [x,y]=toS(s.x,-134); bmx.save(); bmx.translate(x,y); bmx.rotate(-Math.PI/2); bmx.fillText(s.n,0,4); bmx.restore(); }
   for(const s of ST_EW){ const [x,y]=toS(-36,s.z); bmx.fillText(s.n,x,y+4); }
@@ -850,7 +882,7 @@ function drawBigMap(){
   for(const B of MAP.blds){ if(!B.enter||!B.name||B.kind==='store') continue; const [x,y]=toS((B.x0+B.x1)/2,(B.z0+B.z1)/2); bmx.fillText(B.kind==='base'?'BASE':B.name,x,y); }
   for(const v of survivors){ if(!v.seen) continue; const [x,y]=toS(v.x,v.z); bmx.strokeStyle='#d8893c'; bmx.beginPath(); bmx.arc(x,y,4,0,7); bmx.stroke(); }
   if(pickScav){ bmx.fillStyle='#d8893c'; bmx.font=`bold ${Math.max(12,sc*3.6)|0}px "Big Shoulders Stencil Display", Impact, sans-serif`; bmx.fillText('CLICK A BUILDING FOR '+pickScav.short,bm.width/2,24); }
-  for(const s of squad){ if(!present(s)) continue; const [x,y]=toS(s.x,s.z); bmx.fillStyle=s.i===me?'#f0e6b8':'#c9bc80'; bmx.beginPath(); bmx.arc(x,y,s.i===me?5:3.5,0,7); bmx.fill(); }
+  for(const s of squad){ if(!present(s)) continue; const [x,y]=toS(s.x,s.z); bmx.fillStyle=s.i===me?'#f0e6b8':SQUAD_CSS[s.i%8]; bmx.beginPath(); bmx.arc(x,y,s.i===me?5:3.5,0,7); bmx.fill(); }
 }
 
 // picking a building on the big map for a scavenging run
